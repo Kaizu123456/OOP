@@ -1,11 +1,11 @@
-"""Chart hierarchy for termchart.
+"""Chart hierarchy for Vistrem.
 
 Structure
 ---------
 ``Chart`` (abstract base)
 ├── ``BarChart``      – horizontal bars for measured values
 ├── ``LineChart``     – values plotted against their index
-├── ``Histogram``    – frequency bins computed from raw data
+├── ``Histogram``     – frequency bins computed from raw data
 └── ``ScatterChart``  – x/y point cloud
 
 ``Figure`` is a composition container that holds many ``Chart`` objects.
@@ -14,7 +14,7 @@ Polymorphism: every subclass overrides ``render()``, so a list of mixed
 charts can be rendered through the same interface.
 """
 
-from __future__ import annotations
+from _future_ import annotations
 
 from abc import ABC, abstractmethod
 from typing import List, Optional, Sequence
@@ -24,8 +24,17 @@ from .theme import Theme
 from .utils import bin_counts, scale
 
 
+def _as_min_int(label: str, value: object, minimum: int) -> int:
+    """Validate an integer dimension: reject booleans, floats, and too-small values."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{label} must be an integer")
+    if value < minimum:
+        raise ValueError(f"{label} must be >= {minimum}")
+    return value
+
+
 class Chart(ABC):
-    """Abstract base class for every termchart visualization.
+    """Abstract base class for every Vistrem visualization.
 
     Composition: a ``Chart`` owns a :class:`DataSeries` and a :class:`Theme`.
     Encapsulation: the wrapped objects are stored as protected attributes
@@ -37,6 +46,8 @@ class Chart(ABC):
             raise ValueError("chart title must be a non-empty string")
         if not isinstance(series, DataSeries):
             raise TypeError("series must be a DataSeries instance")
+        if theme is not None and not isinstance(theme, Theme):
+            raise TypeError("theme must be a Theme instance")
         self._title: str = title.strip()
         self._series: DataSeries = series
         self._theme: Theme = theme if theme is not None else Theme.default()
@@ -59,6 +70,11 @@ class Chart(ABC):
         """Visual theme used when rendering (read-only)."""
         return self._theme
 
+    @property
+    def points(self) -> int:
+        """Number of data points held by the chart."""
+        return len(self._series)
+
     # ------------------------------------------------------------------
     # Polymorphic interface
     # ------------------------------------------------------------------
@@ -80,7 +96,7 @@ class Chart(ABC):
     # ------------------------------------------------------------------
     def __repr__(self) -> str:
         """Developer-facing representation with type, title, point count."""
-        return f"{type(self).__name__}(title={self._title!r}, points={len(self._series)})"
+        return f"{type(self).__name__}(title={self._title!r}, points={self.points})"
 
     def __str__(self) -> str:
         """``str(chart)`` returns the rendered chart."""
@@ -90,7 +106,7 @@ class Chart(ABC):
         """Operator overloading: compare charts by how many points they hold."""
         if not isinstance(other, Chart):
             return NotImplemented
-        return len(self._series) < len(other._series)
+        return self.points < other.points
 
 
 class BarChart(Chart):
@@ -105,11 +121,9 @@ class BarChart(Chart):
         labels: Optional[Sequence[str]] = None,
     ):
         super().__init__(title, series, theme)
-        if width < 5:
-            raise ValueError("width must be at least 5 columns")
+        self._width: int = _as_min_int("width", width, 5)
         if labels is not None and len(labels) != len(series):
             raise ValueError("labels length must match the number of values")
-        self._width: int = width
         self._labels: List[str] = (
             [str(label) for label in labels]
             if labels is not None
@@ -123,13 +137,17 @@ class BarChart(Chart):
 
     def render(self) -> str:
         values = self._series.values
-        vmax = max(values)
+        vmin, vmax = min(values), max(values)
+        # Positive series use a zero baseline; a fully non-positive series
+        # scales between its own extremes so bars are never all empty.
+        low, high = (0, vmax) if vmax > 0 else (vmax, vmin)
+        label_width = max(10, max((len(label) for label in self._labels), default=10))
         lines = [self._header()]
         for label, value in zip(self._labels, values):
-            length = scale(value, 0, vmax, 0, self._width) if vmax > 0 else 0
+            length = scale(value, low, high, 0, self._width)
             bar = self._theme.bar * length
-            lines.append(f"{label:>10} | {bar} {value:g}")
-        lines.append(f"scale: 0 -> {vmax:g} ({self._width} columns)")
+            lines.append(f"{label:>{label_width}} | {bar} {value:g}")
+        lines.append(f"scale: {low:g} -> {high:g} ({self._width} columns)")
         return "\n".join(lines)
 
 
@@ -145,25 +163,27 @@ class LineChart(Chart):
         height: int = 10,
     ):
         super().__init__(title, series, theme)
-        if width < 5 or height < 3:
-            raise ValueError("width must be >= 5 and height >= 3")
-        self._width: int = width
-        self._height: int = height
+        self._width: int = _as_min_int("width", width, 5)
+        self._height: int = _as_min_int("height", height, 3)
 
     def render(self) -> str:
         values = list(self._series.values)
         n = len(values)
         cols, rows = self._width, self._height
-        grid = [[" "] * cols for _ in range(rows)]
+        counts = [[0] * cols for _ in range(rows)]
         vmin, vmax = min(values), max(values)
         for i, value in enumerate(values):
             col = 0 if n == 1 else scale(i, 0, n - 1, 0, cols - 1)
             row = scale(value, vmin, vmax, rows - 1, 0)
-            grid[row][col] = self._theme.marker
+            counts[row][col] += 1
 
         lines = [self._header()]
-        for row in grid:
-            lines.append(f"{self._theme.corner}{''.join(row)}")
+        for row_counts in counts:
+            cells = [
+                str(n) if n > 1 else (self._theme.marker if n == 1 else " ")
+                for n in row_counts
+            ]
+            lines.append(f"{self._theme.corner}{''.join(cells)}")
         lines.append(f"{self._theme.corner}{self._theme.axis * cols}")
         lines.append(f"y: {vmin:g} .. {vmax:g} | x: 1 .. {n}")
         return "\n".join(lines)
@@ -181,23 +201,22 @@ class Histogram(Chart):
         width: int = 40,
     ):
         super().__init__(title, series, theme)
-        if bins < 1:
-            raise ValueError("bins must be a positive integer")
-        if width < 5:
-            raise ValueError("width must be at least 5 columns")
-        self._bins: int = bins
-        self._width: int = width
+        self._bins: int = _as_min_int("bins", bins, 1)
+        self._width: int = _as_min_int("width", width, 5)
 
     def render(self) -> str:
         edges, counts = bin_counts(self._series.values, self._bins)
+        total = sum(counts)
         cmax = max(counts) if counts else 0
         lines = [self._header()]
         for index, count in enumerate(counts):
             lo, hi = edges[index], edges[index + 1]
             length = scale(count, 0, cmax, 0, self._width) if cmax > 0 else 0
+            pct = f"{100.0 * count / total:3.0f}%" if total else "  0%"
             lines.append(
-                f"[{lo:7.2f},{hi:7.2f}) | {self._theme.bar * length} {count}"
+                f"[{lo:7.2f},{hi:7.2f}) | {self._theme.bar * length} {count:>2} ({pct})"
             )
+        lines.append(f"total: {total} values in {self._bins} bins")
         return "\n".join(lines)
 
 
@@ -220,8 +239,8 @@ class ScatterChart(Chart):
         super().__init__(title, x, theme)
         self._x: DataSeries = x
         self._y: DataSeries = y
-        self._width: int = width
-        self._height: int = height
+        self._width: int = _as_min_int("width", width, 5)
+        self._height: int = _as_min_int("height", height, 3)
 
     @property
     def x(self) -> DataSeries:
@@ -235,18 +254,22 @@ class ScatterChart(Chart):
 
     def render(self) -> str:
         cols, rows = self._width, self._height
-        grid = [[" "] * cols for _ in range(rows)]
+        counts = [[0] * cols for _ in range(rows)]
         xs, ys = self._x.values, self._y.values
         xmin, xmax = min(xs), max(xs)
         ymin, ymax = min(ys), max(ys)
         for xv, yv in zip(xs, ys):
             col = 0 if xmax == xmin else scale(xv, xmin, xmax, 0, cols - 1)
             row = 0 if ymax == ymin else scale(yv, ymin, ymax, rows - 1, 0)
-            grid[row][col] = self._theme.marker
+            counts[row][col] += 1
 
         lines = [self._header()]
-        for row in grid:
-            lines.append(f"{self._theme.corner}{''.join(row)}")
+        for row_counts in counts:
+            cells = [
+                str(n) if n > 1 else (self._theme.marker if n == 1 else " ")
+                for n in row_counts
+            ]
+            lines.append(f"{self._theme.corner}{''.join(cells)}")
         lines.append(f"{self._theme.corner}{self._theme.axis * cols}")
         lines.append(
             f"x: {xmin:g}..{xmax:g}  y: {ymin:g}..{ymax:g}  points: {len(xs)}"
@@ -280,20 +303,40 @@ class Figure:
         self._charts.append(chart)
         return self
 
-    def render(self) -> str:
-        """Render every chart separated by a horizontal rule."""
-        separator = "=" * 56
+    def remove(self, chart: Chart) -> "Figure":
+        """Remove a chart from the figure; returns ``self`` for chaining."""
+        self._charts.remove(chart)
+        return self
+
+    def clear(self) -> "Figure":
+        """Detach every chart; returns ``self`` for chaining."""
+        self._charts.clear()
+        return self
+
+    def render(self, separator: Optional[str] = None) -> str:
+        """Render every chart separated by a horizontal rule.
+
+        ``separator`` overrides the default ``=`` rule when supplied.
+        """
+        sep = separator if separator is not None else "=" * 56
         parts = [f"## {self._title} ##"]
         parts.extend(chart.render() for chart in self._charts)
-        return ("\n" + separator + "\n").join(parts)
+        return ("\n" + sep + "\n").join(parts)
 
     def show(self) -> None:
         """Print the composed figure to standard output."""
         print(self.render())
 
+    # ------------------------------------------------------------------
+    # Dunder methods
+    # ------------------------------------------------------------------
     def __len__(self) -> int:
         """Number of charts in the figure."""
         return len(self._charts)
+
+    def __getitem__(self, index: int) -> Chart:
+        """Index into the contained charts (``figure[0]``)."""
+        return self._charts[index]
 
     def __iter__(self):
         """Iterate over the contained charts."""
