@@ -7,7 +7,7 @@ dunder methods, and encapsulation validation.
 
 import unittest
 
-from termchart import (
+from Vistrem import (
     BarChart,
     DataSeries,
     Figure,
@@ -16,7 +16,7 @@ from termchart import (
     ScatterChart,
     Theme,
 )
-from termchart.charts import Chart
+from Vistrem.charts import Chart
 
 
 class TestChartHierarchy(unittest.TestCase):
