@@ -1,4 +1,4 @@
-"""Chart hierarchy for termchart..
+"""Chart hierarchy for Vistrem.
 
 Structure
 ---------
@@ -34,7 +34,7 @@ def _as_min_int(label: str, value: object, minimum: int) -> int:
 
 
 class Chart(ABC):
-    """Abstract base class for every termchart visualization.
+    """Abstract base class for every Vistrem visualization.
 
     Composition: a ``Chart`` owns a :class:`DataSeries` and a :class:`Theme`.
     Encapsulation: the wrapped objects are stored as protected attributes
